@@ -71,6 +71,10 @@ BOOT_FONTS = [
     ("mono_dejavu_16.bin", 106),
     ("ui_nunito_bold_22.bin", 110),
     ("kb_nunito_bold_28.bin", 119),
+    # Loaded by the splash before boot_load runs, so this entry is a pool hit: it
+    # carries the splash-title cost in the bar's sum the same way ui_nunito_bold_22
+    # carries the version label's.
+    ("splash_nunito_bold_36.bin", 124),
     ("ui_cjk_16.bin", 569),
     ("ui_cjk_22.bin", 584),
     ("ui_cjk_28.bin", 193),

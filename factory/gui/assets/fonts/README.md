@@ -6,6 +6,7 @@ plus the static Latin TTF they came from.
 | Pattern | Contents |
 | --- | --- |
 | `ui_nunito_bold_22.bin` | home-screen tile names (en) |
+| `splash_nunito_bold_36.bin` | boot splash title (the built-in montserrat faces stop at 16 px) |
 | `kb_nunito_bold_28.bin` | keyboard labels |
 | `ui_cjk_28.bin` | localised tile names, 28 px CJK subset |
 | `plate_cjk_30.bin` | plate result text |

@@ -97,6 +97,18 @@ SPECS = {
              [(c, c) for c in LV_KB_SYMBOLS] + [("=>", s, d) for s, d in LV_KB_REMAPS]),
         ],
     },
+    # Boot splash title. The firmware's built-in montserrat faces are only 14 and 16,
+    # so a title asked for at 28px silently fell back to 14/16px and rendered smaller
+    # than the status lines under the bar. 36px Nunito Bold (the UI family) reads as a
+    # product name on an 800x480 panel and stays clear of the bar 100px below it.
+    "splash36": {
+        "out": "splash_nunito_bold_36.bin",
+        "size": 36,
+        "bpp": 4,
+        "parts": [
+            ("Nunito-Bold.ttf", [(0x20, 0x7E)]),
+        ],
+    },
     # Monospaced numeric font (IMU app readouts): every digit has exactly the same
     # width, so with a fixed sign field ({:+.4f}) the glyph start and end positions
     # never move and the readout does not jitter horizontally.

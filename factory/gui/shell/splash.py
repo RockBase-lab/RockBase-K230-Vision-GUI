@@ -33,7 +33,12 @@ ANIM_MIN_MS = 45
 ANIM_MAX_MS = 240
 ANIM_MAX_FRAMES = 14
 
-TITLE_SIZE = 28
+# The firmware's built-in montserrat faces are only 14 and 16, so asking lvgl for a
+# 20/24/28px face returns nothing and the title silently rendered at 14px -- smaller
+# than the status lines under the bar. Latin glyphs at this size existed in no baked
+# face (22 px UI, 28 px keyboard), so a 36 px one is added; measured 124 ms and
+# 23 KB of heap, paid once at splash construction and a pool hit from then on.
+TITLE_FONT = "splash_nunito_bold_36.bin"
 BAR_W = 520
 BAR_H = 12
 BAR_RADIUS = 6
@@ -70,7 +75,7 @@ class Splash:
         self.scr.set_style_pad_all(0, 0)
         self.scr.clear_flag(lv.obj.FLAG.SCROLLABLE)
 
-        big = _font("font_montserrat_28", "font_montserrat_24", "font_montserrat_20")
+        big = font_pool.get(TITLE_FONT)
         mid = _font("font_montserrat_20", "font_montserrat_16", "font_montserrat_14")
         small = _font("font_montserrat_16", "font_montserrat_14")
         self._mid = mid
