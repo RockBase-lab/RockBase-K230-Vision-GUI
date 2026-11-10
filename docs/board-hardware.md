@@ -247,18 +247,33 @@ gyro LSB is 15.6 mdps with 0.2-0.5 dps noise, so one decimal suffices.
   enough** (two groups) at half the read cost of 8.
 - `frames_per_buffer=320` makes `read()` block **20.0 ms**; 640 blocks 40.0 ms.
   This is the hardware rhythm, not CPU cost.
-- Skip the first four reads per group after opening (`DMIC_WARMUP_READS = 4`);
+- Skip the first ten reads per group after opening (`WARMUP_READS = 10`, 200 ms);
   the PDM startup transient otherwise skews peak-based automatic gain downward.
 - **Never enable `stream.enable_audio3a(AUDIO_3A_ENABLE_ANS)` while recording.**
   Measured: it turns the voice into a strong musical/electrical noise, peak up
   about 7×, crest factor 27, zero-crossing rate about 417 Hz, drowning the
   voice. This was the real cause of "recording is all electrical noise", not
   channels, DC offset, ulab or playback.
-- Raw PDM output carries a large DC offset and heavy sub-bass: measured
-  DC = −629 (−1.9 % FS) and 77-99 % of the energy below 50 Hz, while the voice
-  band above 500 Hz is only 0.2 % FS. Normalising without processing gives
-  rumble plus a thump, so a first-order DC blocker is required (R = 0.995;
-  cutoff ≈ 12.7 Hz at 16 kHz).
+- Raw PDM output carries a drifting DC offset: measured −921 LSB on the first
+  second, settling to about −372 LSB. Normalisation multiplies it: at a measured
+  gain of 8.9 the offset alone became 10 % FS of DC in the WAV. `DmicRecorder`
+  therefore runs two cascaded one-pole high-passes at ~80 Hz during capture
+  (`HPF_R_Q12 = 3968`, R = 0.969). Measured after the change: WAV DC = 0.5 LSB.
+- The normalisation gain must not be taken from the global peak. Measured: a
+  knock on the board reached 30143 LSB against 740 LSB of music, which drove the
+  gain to 1.04 instead of ~21 and made the whole take inaudible (0.14 % FS RMS).
+  The finaliser now takes the 95th percentile of ACTIVE block peaks, where a
+  block is active above 4x the clip's own floor.
+- A fixed noise-gate threshold does not work on this microphone. Measured floor
+  29-64 LSB RMS, but after normalisation the floor peaks at 7.7 % FS, so a 2 % FS
+  gate never closed on noise while it did chop quiet signal: 67.4 % of blocks sat
+  below it, the longest run 15.2 s, and a quiet music take came out with whole
+  stretches at digital silence. `WavFinalizer` now attenuates pauses per 10 ms
+  block relative to the clip's own floor (open above 1.6x, −12 dB when closed,
+  250 ms hold), which keeps a signal only 5 dB above the floor open.
+- PDM rates 16 kHz and 48 kHz are both accepted, but 48 kHz does not lower the
+  stationary noise floor: quiet AC RMS 52.5 LSB at 16 kHz against 47.3 LSB at
+  48 kHz after three-sample averaging (−0.9 dB).
 - Raising `DMIC_INPUT_VOLUME` from 35 to 70 does **not** increase captured peak
   (it fell 5.4 % → 3.8 %). The stream's `volume()` is not a linear PGA gain
   here; do not assume raising it helps.

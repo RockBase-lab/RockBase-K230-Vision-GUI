@@ -74,6 +74,14 @@ SAMPLE_RATE = 16000
 CHUNK_FRAMES = 320            # 20ms
 WARMUP_READS = 10             # discard PDM startup transients (including gain-switch glitches)
 
+# ---- Capture high-pass ----
+# Raw PDM carries a DC offset that drifts from about -1500 to -400 LSB, and the
+# normalisation gain (up to MAX_GAIN) multiplies it into the audible range: at a
+# measured gain of 8.9 the -372 LSB offset alone became 10 %FS of DC in the WAV.
+# Two cascaded one-pole stages, R = 3968/4096 = 0.969 (~80 Hz at 16 kHz). Q12 keeps
+# r * y inside the small-int range.
+HPF_R_Q12 = 3968
+
 # ---- Passthrough switch (debugging) ----
 # True = fully transparent chain: finalising skips compression/normalisation and the
 #        noise gate (PCM is copied into the WAV verbatim), to compare against the raw
@@ -120,23 +128,30 @@ MAX_GAIN = 40.0               # normalisation gain ceiling (raw microphone peaks
 # is low, so it sounds "quiet". Finalising pulls loud blocks down and then
 # normalises everything to TARGET_PEAK_PCT -- scale only, never reshape, so zero
 # harmonics (no "hiss") and zero clipping.
-#   Scan the peak every COMP_BLOCK samples; when a block peak exceeds
-#   global peak x TARGET_FRAC, pull it down proportionally to that line (compress
-#   only, never boost); gain falls instantly and rises rate-limited (release) to
-#   avoid pumping; linear interpolation between blocks on apply, so there is no
-#   boundary click.
-#   Compression lowers the peak, so normalisation targets the "post-compression
-#   peak" instead and still lands exactly on TARGET_PEAK_PCT.
+#   The reference is the 95th percentile of ACTIVE block peaks, not the maximum.
+#   Measured: one knock on the board reached 30143 LSB against 740 LSB of music
+#   and drove the normalisation gain to 1.04 instead of ~21. A block counts as
+#   active above 4x the clip's own floor, so a sparse take (a few words in a long
+#   recording) still takes its reference from speech, not from silence.
 COMP_ENABLED = True
 COMP_BLOCK = 160              # 10ms
-COMP_TARGET_FRAC = 0.50       # block peak target line = global peak x 0.50 (about 2:1, fuller voice)
+COMP_REF_PCTL = 95            # percentile over ACTIVE block peaks
+COMP_TARGET_FRAC = 0.50       # block peak target line = reference peak x 0.50
 COMP_RELEASE = 64             # max gain rise per block (fixed point 256=1.0, ~40ms recovery)
-COMP_MIN_GAIN = 64            # compression floor 0.25, protects isolated strong transients
+REC_COMP_MIN_GAIN = 1         # recording limiter floor 1/256: contains an outlier knock
+COMP_MIN_GAIN = 64            # TTS compressor floor 1/4 (left alone, see tts.py)
 
-# Noise gate (per sample + hold): stretches below the threshold after normalisation
-# are zeroed, removing the floor noise of silent parts.
-NOISE_GATE_PCT = 2            # threshold as a percentage of s16 full scale, 0 = off
-GATE_HOLD_SAMPLES = 800       # 50ms at 16kHz
+# Pause attenuation, per 10 ms block and relative to this clip's own floor.
+# A fixed %FS threshold cannot work here: measured floor 29-64 LSB RMS, but after
+# normalisation the floor peaks at 7.7 %FS, so a 2 %FS gate never closed on noise
+# while it did chop quiet signal (67.4 % of blocks, longest run 15 s).
+EXP_ENABLED = True
+EXP_NOISE_PCTL = 20           # percentile of block mean level taken as the floor
+EXP_OPEN_NUM = 16             # open above floor x 16/10 = 1.6x
+EXP_OPEN_DEN = 10
+EXP_FLOOR = 64                # closed gain 64/256 = -12 dB
+EXP_HOLD_BLOCKS = 25          # 250 ms hold after the signal stops
+EXP_RELEASE = 8               # max fall per block (~300 ms to the floor)
 
 # ---- Playback parameters ----
 PA_CTRL_PIN = 71              # NS4150B enable (GPIO71; measured active high)
@@ -193,6 +208,62 @@ def gain_for_peak(peak):
     if gain > MAX_GAIN:
         return MAX_GAIN
     return gain
+
+
+def _percentile(values, pct, lo=0, shift=7):
+    """Percentile of a block-level list, via a 256-bucket histogram so no sorted
+    copy of a 12000-block take is allocated.
+
+    shift is the bucket width as a power of two: 7 (128 LSB) suits s16 peaks,
+    3 (8 LSB) suits a block mean level in the tens, which would otherwise all
+    quantise into bucket 0.
+    """
+    hist = [0] * 256
+    n = 0
+    for v in values:
+        if v < lo:
+            continue
+        b = v >> shift
+        if b > 255:
+            b = 255
+        hist[b] += 1
+        n += 1
+    if not n:
+        return 0
+    want = (n - 1) * pct // 100
+    acc = 0
+    half = 1 << (shift - 1)
+    for b in range(256):
+        acc += hist[b]
+        if acc > want:
+            return (b << shift) + half
+    return (255 << shift) + half
+
+
+def _expander_track(env, floor):
+    """Block gains (256 = 1.0): open above EXP_OPEN_K x the floor, hold
+    EXP_HOLD_BLOCKS, then fall by EXP_RELEASE per block down to EXP_FLOOR."""
+    from array import array
+    thr = floor * EXP_OPEN_NUM // EXP_OPEN_DEN
+    track = array("H")
+    cur = EXP_FLOOR
+    held = 0
+    for e in env:
+        if e > thr:
+            held = EXP_HOLD_BLOCKS
+            cur = 256
+        elif held:
+            held -= 1
+        else:
+            cur -= EXP_RELEASE
+            if cur < EXP_FLOOR:
+                cur = EXP_FLOOR
+        track.append(cur)
+    # Open one block early so the in-block ramp does not soften an onset.
+    for i in range(len(track) - 1):
+        if track[i + 1] > track[i]:
+            track[i] = track[i + 1]
+    return track
 
 
 def fmt_time(seconds):
@@ -384,18 +455,11 @@ def wav_seconds(path=None):
 # Recording
 # =========================================================================
 class DmicRecorder:
-    """Block-wise recording: each pump() reads 20ms of audio, removes DC and
-    writes it into a temporary PCM file.
+    """Block-wise recording: each pump() reads 20ms of audio, high-passes it and
+    writes s16 into a temporary PCM file that WavFinalizer turns into the WAV.
 
-    Why a temporary file instead of writing the WAV directly: the peak is only
-    known once recording ends and normalisation needs it. So write the raw s16
-    stream first, and after stop() let WavFinalizer read it block by block, apply
-    the gain, run the noise gate and write the final WAV. Memory stays constant
-    throughout (640 bytes per block), so even 120s works.
-
-    DC blocking happens during capture so the recorded peak is the true post-DC
-    audio peak; otherwise DC inflates the peak by more than 2x and the
-    normalisation gain is thrown away for nothing.
+    The high-pass runs during capture so the recorded peak is the audio peak and
+    the drifting DC offset cannot be amplified by the normalisation gain.
     """
 
     def __init__(self):
@@ -412,6 +476,9 @@ class DmicRecorder:
         self.seconds = 0.0
         self.path = None
         self.active = False
+        self._hp_x1 = None        # high-pass state, carried across blocks
+        self._hp_y1 = 0
+        self._hp_y2 = 0
 
     # ---------- Lifecycle ----------
     def start(self):
@@ -498,28 +565,44 @@ class DmicRecorder:
         return got
 
     def _extract(self, data):
-        """Take lane1's high 16 bits -> (s16 bytes, this block's peak).
-
-        PDM is 32-bit left aligned, so the high 16 bits already are s16: take only
-        the right channel of the microphone's group (byte 6 and 7 of each 8-byte
-        frame). No filtering happens here; normalisation and the noise gate are
-        left to WavFinalizer.
+        """Take lane1's high 16 bits (bytes 6 and 7 of each 8-byte frame), run the
+        two-stage high-pass and return (s16 bytes, this block's peak).
         """
         out = bytearray((len(data) // 8) * 2)
         peak = 0
         j = 0
+        r = HPF_R_Q12
+        x1 = self._hp_x1
+        y1 = self._hp_y1
+        y2 = self._hp_y2
+        if x1 is None:
+            if len(data) < 8:
+                return out, 0
+            x1 = (data[7] << 8) | data[6]
+            if x1 >= 32768:
+                x1 -= 65536
         for i in range(4, len(data) - 3, 8):
-            lo = data[i + 2]
-            hi = data[i + 3]
-            v = (hi << 8) | lo
+            v = (data[i + 3] << 8) | data[i + 2]
             if v >= 32768:
                 v -= 65536
-            a = -v if v < 0 else v
-            if a > peak:
-                peak = a
-            out[j] = lo
-            out[j + 1] = hi
+            a = v - x1 + ((r * y1 + 2048) >> 12)
+            b = a - y1 + ((r * y2 + 2048) >> 12)
+            x1 = v
+            y1 = a
+            y2 = b
+            if b > 32767:
+                b = 32767
+            elif b < -32768:
+                b = -32768
+            m = -b if b < 0 else b
+            if m > peak:
+                peak = m
+            out[j] = b & 0xFF
+            out[j + 1] = (b >> 8) & 0xFF
             j += 2
+        self._hp_x1 = x1
+        self._hp_y1 = y1
+        self._hp_y2 = y2
         return out, peak
 
     def stop(self):
@@ -580,36 +663,31 @@ class DmicRecorder:
 
 
 # =========================================================================
-# Normalisation + noise gate (runs in blocks after recording)
+# Compression + normalisation + pause attenuation (runs in blocks after recording)
 # =========================================================================
 class WavFinalizer:
-    """Normalise the temporary raw s16 stream into the final WAV: per-sample gain
-    -> clamp -> per-sample noise gate.
-
-    The peak is normalised to TARGET_PEAK_PCT% of full scale (gain ceiling
-    MAX_GAIN), and audio is muted once it stays below the threshold for more than
-    GATE_HOLD_SAMPLES samples. Block-wise streaming keeps the heap flat even for
-    120s, and each step() spends only budget_ms milliseconds, driven frame by frame
-    from the main loop so the UI can show "processing".
+    """Turn the recorded s16 stream into the final WAV: compression track x gain x
+    expander track, per sample, then clamp. Streams in blocks, so the heap stays
+    flat even for 120s, and each step() spends at most budget_ms.
     """
 
-    def __init__(self, peak=None, gain=None):
+    def __init__(self, gain=None):
         self.src = None
         self.dst = None
         self.total = 0
         self.done = 0
         self.gain = 1.0           # normalisation gain
-        self.gate_level = 0
         self.finished = False
         self.error = None
-        self._peak = peak
         self._gain_arg = gain
-        self._below = 0           # consecutive samples below the gate threshold (kept across blocks)
-        self._cg = None           # compression gain track (array('H'), fixed point 256=1.0)
-        self._off = 0             # offset of the current sample inside the compression block
-        self._bidx = 0            # index of the current compression block
+        self._cg = None           # compression track (array('H'), 256 = 1.0)
+        self._eg = None           # expander track, same block grid and fixed point
+        self._off = 0             # sample offset inside the current COMP_BLOCK
+        self._bidx = 0            # index of the next block
         self._cg_prev = 256
         self._cg_cur = 256
+        self._eg_prev = 256
+        self._eg_cur = 256
 
     def start(self):
         """Open the source PCM and the destination WAV."""
@@ -624,29 +702,22 @@ class WavFinalizer:
         if self.total < 2:
             raise ValueError("no recorded audio")
 
-        peak = self._peak
-        if peak is None:
-            peak = self._scan_peak(src)
-        self._peak = peak
         if PASSTHROUGH:
-            # Passthrough: no compression, no normalisation, no gate. In step()
-            # gain=1.0, cg=None and gate=0, so every sample is v=int(v*1.0)=v,
-            # equivalent to copying the PCM into the WAV.
             self._cg = None
+            self._eg = None
             self.gain = 1.0
-            self.gate_level = 0
         else:
-            if COMP_ENABLED and self._gain_arg is None:
-                self._cg = self._scan_comp_gains(peak)
-                norm_peak = int(peak * COMP_TARGET_FRAC)
+            use_comp = COMP_ENABLED and self._gain_arg is None
+            self._cg, self._eg, ref = self._scan_blocks(use_comp, EXP_ENABLED)
+            norm_peak = ref
+            if use_comp:
+                norm_peak = int(ref * COMP_TARGET_FRAC)
                 if norm_peak < 1:
                     norm_peak = 1
-            else:
-                self._cg = None
-                norm_peak = peak
             self.gain = self._gain_arg if self._gain_arg is not None \
                 else gain_for_peak(norm_peak)
-            self.gate_level = int(32767 * NOISE_GATE_PCT / 100) if NOISE_GATE_PCT else 0
+            if self._eg:
+                self._eg_cur = self._eg[0]
 
         self.src = open(src, "rb")
         wf = wave.open(wav_path(), "wb")
@@ -664,33 +735,57 @@ class WavFinalizer:
         self.done = 0
         return self
 
-    def _scan_comp_gains(self, peak):
-        """Pass 1: scan every block's peak and build the compression gain track
-        (fixed point 256=1.0, compress only)."""
+    def _scan_blocks(self, comp, expand):
+        """Pass 1 over COMP_BLOCK blocks -> (compression track, envelope track,
+        reference peak). Tracks use 256 = 1.0 and are None when disabled.
+
+        Stores the per-block peak and mean so the reference and the floor can be
+        taken from the whole take without reading the file twice.
+        """
         from array import array
-        blk = COMP_BLOCK
-        target = peak * COMP_TARGET_FRAC
+        peaks = array("H")
+        env = array("H") if expand else None
         f = open(pcm_path(), "rb")
-        gains = array("H")
-        buf = bytearray(blk * 2)
-        g_prev = 256
+        buf = bytearray(COMP_BLOCK * 2)
         try:
             while True:
                 n = f.readinto(buf)
                 if not n:
                     break
                 pk = 0
+                sa = 0
                 for i in range(0, n - 1, 2):
                     v = buf[i] | (buf[i + 1] << 8)
                     if v >= 32768:
                         v -= 65536
                     a = -v if v < 0 else v
+                    sa += a
                     if a > pk:
                         pk = a
+                peaks.append(pk)
+                if env is not None:
+                    # Mean |v| as the envelope: a sum of squares overflows small ints.
+                    env.append(sa // ((n // 2) or 1))
+        finally:
+            f.close()
+        if not peaks:
+            return None, None, 1
+        floor = _percentile(env, EXP_NOISE_PCTL, shift=3) if env is not None else 0
+        ref = _percentile(peaks, COMP_REF_PCTL, floor * 4)
+        if ref <= 0:
+            ref = _percentile(peaks, 100)
+        if ref <= 0:
+            ref = 1
+        gains = None
+        if comp:
+            gains = array("H")
+            target = ref * COMP_TARGET_FRAC
+            g_prev = 256
+            for pk in peaks:
                 if pk > target and pk > 0:
                     required = int(target * 256.0 / pk)
-                    if required < COMP_MIN_GAIN:
-                        required = COMP_MIN_GAIN
+                    if required < REC_COMP_MIN_GAIN:
+                        required = REC_COMP_MIN_GAIN
                 else:
                     required = 256
                 g = required
@@ -702,30 +797,7 @@ class WavFinalizer:
                         g = required
                 gains.append(g)
                 g_prev = g
-        finally:
-            f.close()
-        return gains
-
-    def _scan_peak(self, path):
-        """Scan the peak ourselves when none was given (rarely used, last resort)."""
-        f = open(path, "rb")
-        buf = bytearray(2048)
-        peak = 0
-        try:
-            while True:
-                n = f.readinto(buf)
-                if not n:
-                    break
-                for i in range(0, n - 1, 2):
-                    v = buf[i] | (buf[i + 1] << 8)
-                    if v >= 32768:
-                        v -= 65536
-                    a = -v if v < 0 else v
-                    if a > peak:
-                        peak = a
-        finally:
-            f.close()
-        return peak
+        return gains, (_expander_track(env, floor) if env is not None else None), ref
 
     def progress(self):
         if not self.total:
@@ -738,8 +810,8 @@ class WavFinalizer:
     _CHUNK = 4096
 
     def step(self, budget_ms=20):
-        """Process a slice (per-sample gain plus noise gate). Returns True when
-        all done."""
+        """Process a slice (compression x expander x gain, then clamp). Returns
+        True when all done."""
         if self.finished:
             return True
         if self.src is None:
@@ -748,20 +820,19 @@ class WavFinalizer:
         t0 = time.ticks_ms()
         buf = bytearray(self._CHUNK)
         gain = self.gain
-        gate = self.gate_level
-        hold = GATE_HOLD_SAMPLES
-        below = self._below
         cg = self._cg
+        eg = self._eg
+        track = cg is not None or eg is not None
         blk = COMP_BLOCK
-        if cg is not None:
-            bidx = self._bidx
-            off = self._off
-            cg_prev = self._cg_prev
-            cg_cur = self._cg_cur
+        bidx = self._bidx
+        off = self._off
+        cg_prev = self._cg_prev
+        cg_cur = self._cg_cur
+        eg_prev = self._eg_prev
+        eg_cur = self._eg_cur
         while True:
             n = self.src.readinto(buf)
             if not n:
-                self._below = below
                 self._close(out_ok=True)
                 return True
             if n & 1:                       # s16 alignment: drop a trailing odd byte
@@ -771,22 +842,27 @@ class WavFinalizer:
                 v = buf[i] | (buf[i + 1] << 8)
                 if v >= 32768:
                     v -= 65536
-                if cg is not None:
+                if track:
                     if off == 0:
-                        # Entering a new block: start = previous block's end,
-                        # end = this block's target.
-                        cg_prev = cg_cur
-                        cg_cur = cg[bidx] if bidx < len(cg) else cg_cur
+                        if cg is not None:
+                            cg_prev = cg_cur
+                            if bidx < len(cg):
+                                cg_cur = cg[bidx]
+                        if eg is not None:
+                            eg_prev = eg_cur
+                            if bidx < len(eg):
+                                eg_cur = eg[bidx]
                         bidx += 1
-                    if cg_cur > cg_prev:
-                        # release (gain rising): linear transition inside the
-                        # block, prevents a boundary click
-                        gfix = cg_prev + (cg_cur - cg_prev) * off // blk
-                    else:
-                        # attack (gain falling): applies immediately so a loud block
-                        # is already below the target line from its first sample --
-                        # otherwise the attack transients clip ("hiss").
-                        gfix = cg_cur
+                    gfix = 256
+                    if cg is not None:
+                        # Release ramps across the block (no click); attack is
+                        # immediate so a loud onset never clips.
+                        if cg_cur > cg_prev:
+                            gfix = cg_prev + (cg_cur - cg_prev) * off // blk
+                        else:
+                            gfix = cg_cur
+                    if eg is not None:
+                        gfix = (gfix * (eg_prev + (eg_cur - eg_prev) * off // blk)) >> 8
                     off += 1
                     if off >= blk:
                         off = 0
@@ -797,26 +873,18 @@ class WavFinalizer:
                     v = 32767
                 elif v < -32768:
                     v = -32768
-                if gate:
-                    a = -v if v < 0 else v
-                    if a < gate:
-                        below += 1
-                        if below > hold:
-                            v = 0
-                    else:
-                        below = 0
                 out[i] = v & 0xFF
                 out[i + 1] = (v >> 8) & 0xFF
             self.dst.write_frames_raw(out)
             self.done += n
             if time.ticks_diff(time.ticks_ms(), t0) >= budget_ms:
                 break
-        self._below = below
-        if cg is not None:
-            self._bidx = bidx
-            self._off = off
-            self._cg_prev = cg_prev
-            self._cg_cur = cg_cur
+        self._bidx = bidx
+        self._off = off
+        self._cg_prev = cg_prev
+        self._cg_cur = cg_cur
+        self._eg_prev = eg_prev
+        self._eg_cur = eg_cur
         return False
 
     def run_all(self, budget_ms=100000):
@@ -860,9 +928,9 @@ class WavFinalizer:
             pass
 
 
-def finalize_sync(peak=None, gain=None):
+def finalize_sync(gain=None):
     """One-call convenience entry point (for headless scripts)."""
-    return WavFinalizer(peak, gain).start().run_all()
+    return WavFinalizer(gain).start().run_all()
 
 
 # =========================================================================

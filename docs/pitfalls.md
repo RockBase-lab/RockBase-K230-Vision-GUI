@@ -141,6 +141,8 @@ nothing points at the cause.
 | Symptom | Cause | Do instead |
 |---|---|---|
 | A faint hiss comes from the speaker although nothing is playing; it appears at random, often right after power-on | The amp enable pad (GPIO71) was not held at a defined level. Nothing drives it before the first playback, and `_pa_disable` dropped its `Pin` object afterwards; a dropped Pin stops driving its pad on this build, so the NS4150B SHDN floats and the amp can enable itself on the codec's idle noise | Keep one resident `machine.Pin` for the enable and call `audio.device.amp_off()` at boot and after every playback; never let the object go out of scope |
+| One take records almost inaudibly although nothing in the code changed, while the next take is fine | The normalisation gain came from the global peak. Measured: a knock reached 30143 LSB against 740 LSB of music, so the gain fell to 1.04 instead of ~21 and the whole take landed at 0.14 % FS | Take the reference from a percentile of active block peaks, not the maximum; a transient above the line must be limited, not allowed to set the gain |
+| Playback of quiet material drops in and out, or whole stretches are silent in the WAV | A fixed %FS noise gate. Measured floor 29-64 LSB RMS against a 2 % FS (655 LSB) threshold: the gate never closed on noise after normalisation, but 67.4 % of blocks sat below it, so quiet content was chopped (longest run 15.2 s) | Threshold pauses relative to the clip's own floor and attenuate per block (expander), never per sample against a %FS constant |
 
 ### ADC and battery
 

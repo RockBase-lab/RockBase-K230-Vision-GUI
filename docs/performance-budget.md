@@ -359,10 +359,11 @@ Two rules follow:
   about 80×. Use module-level `np.max()`; ndarrays have no `.max()` method.
 - SD block size matters: 32 KB writes reach 10.65 MB/s against 2.83 MB/s at
   4 KB; reads are 19.38 MB/s against 8.72 MB/s.
-- A noise gate must work per block (32 KB = 128 ms) rather than per sample, or
-  vectorisation stops paying off. The audible difference is nil.
-- A 120 s recording normalises in 657 ms of pure compute and about 1.5 s wall
-  clock (the naive per-sample version took 15 s).
+- Pauses are attenuated by a per-block expander track (256 = 1.0), computed in
+  the same scan pass as the compression track and applied with in-block ramps.
+- Measured on board with both tracks: a 75 s take costs 2134 ms for the scan
+  pass plus 7121 ms to rewrite the WAV, 9.3 s in total (about 124 ms per second
+  of audio, so a 120 s recording needs roughly 15 s).
 - **Throttle progress-bar updates to 200 ms.** Each widget change dirties the
   whole screen (about 28 ms), so updating every step makes finalisation 12×
   slower.

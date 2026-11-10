@@ -665,7 +665,7 @@ class AudioApp:
             return
 
         try:
-            self.finalizer = device.WavFinalizer(info["peak"]).start()
+            self.finalizer = device.WavFinalizer().start()
         except BaseException as error:
             print("[audio] finalize start failed: {}".format(error))
             self.finalizer = None

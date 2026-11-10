@@ -71,12 +71,12 @@ try:
     import sys
     sys.path.insert(0, "/sdcard/factory/gui")
     from audio import device
-    log("  COMP_ENABLED={} FRAC={} BLOCK={} RELEASE={} MIN_GAIN={}".format(
+    log("  COMP_ENABLED={} FRAC={} BLOCK={} RELEASE={} REC_MIN_GAIN={} TTS_MIN_GAIN={}".format(
         device.COMP_ENABLED, device.COMP_TARGET_FRAC, device.COMP_BLOCK,
-        device.COMP_RELEASE, device.COMP_MIN_GAIN))
-    log("  TARGET_PEAK_PCT={} NOISE_GATE_PCT={} PLAY_VOLUME={} PLAY_GAIN={}".format(
-        device.TARGET_PEAK_PCT, device.NOISE_GATE_PCT, device.PLAY_VOLUME,
-        device.PLAY_GAIN))
+        device.COMP_RELEASE, device.REC_COMP_MIN_GAIN, device.COMP_MIN_GAIN))
+    log("  TARGET_PEAK_PCT={} EXP_ENABLED={} EXP_OPEN={}/{} PLAY_VOLUME={} PLAY_GAIN={}".format(
+        device.TARGET_PEAK_PCT, device.EXP_ENABLED, device.EXP_OPEN_NUM,
+        device.EXP_OPEN_DEN, device.PLAY_VOLUME, device.PLAY_GAIN))
 except BaseException as e:
     log("  settings failed: {}".format(e))
 
