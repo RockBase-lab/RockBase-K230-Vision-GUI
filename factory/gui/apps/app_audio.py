@@ -346,11 +346,13 @@ class AudioApp:
         self.again = lv.label(page)
         again_text = i18n.t("audio.again")
         self.again.set_text(again_text)
-        _cjk_fit(self.again, again_text)
         # Use clickable blue instead of grey text: in READY it is the only secondary action,
         # and stacked with the grey hint below it reads as "two lines of explanation".
         self.again.set_style_text_color(lv.color_hex(0x60A5FA), 0)
+        # Latin face first, then the CJK fit: doing it the other way round lets the Latin
+        # face overwrite the CJK one and the zh label draws boxes.
         _safe_font(self.again, "font_montserrat_16", "font_montserrat_14")
+        _cjk_fit(self.again, again_text)
         self.again.align(lv.ALIGN.TOP_MID, 0, AGAIN_TOP)
         self.again.add_flag(lv.obj.FLAG.CLICKABLE)
         beep.on_click(self.again, self._on_again)
