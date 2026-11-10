@@ -267,6 +267,12 @@ gyro LSB is 15.6 mdps with 0.2-0.5 dps noise, so one decimal suffices.
 
 - PA enable pin is **GPIO71**. The amplifier is an NS4150B in BTL, so playback
   must be differential stereo `L = +s, R = −s`; in phase the outputs cancel.
+- The enable pin is owned by one **resident** `machine.Pin` in `audio/device.py`
+  and is driven low by `amp_off()` at boot, before the first playback. A Pin that
+  nothing references stops driving its pad on this build (same trap as the
+  backlight pin), which leaves SHDN floating; the amplifier can then enable itself
+  and amplify the codec's idle noise as a faint hiss. Never let the object go out
+  of scope after driving it low.
 - Measured with a scope: gain ×12 (BTL). At 1 kHz on the sweep page, 50 % FS
   gives 360 mV single-ended (slope about 720 mV/FS at volume 95) and 100 % FS
   gives 390 mV because the codec analog stage clips there.

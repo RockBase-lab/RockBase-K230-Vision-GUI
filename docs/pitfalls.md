@@ -124,6 +124,7 @@ nothing points at the cause.
 | Charts never update the axis | The method is `set_range`, not `set_axis_range` | `set_range(axis, min, max)` |
 | `AttributeError` on `os.path` | Not available in this build | Build paths manually, per-level `mkdir` with `OSError` caught |
 | `NameError: __file__` | Code is executed through `exec()` | try/except and fall back to the known directory |
+| `pin.value()` reads 0 immediately after `value(1)` on an output pad | An output pad does not read back the level it drives on this build (measured on GPIO71) | Verify an output through the peripheral's effect (light, sound, meter), never by asserting a readback level |
 | `AttributeError` on `image.resize` | Declared in stubs but absent at runtime | `copy(x_scale=, y_scale=)` or `mean_pool` |
 | `can't convert 'tuple' to str` on `endswith` | Tuple argument unsupported | Test suffix strings individually |
 | Array reversal does nothing useful | `flip` and negative-stride slicing are a cyclic shift | Copy into a new buffer |
@@ -134,6 +135,12 @@ nothing points at the cause.
 | Keypoint arrays are silently skipped as if they were scalars | `hasattr(arr, "__len__")` is **False** for ulab ndarrays, though `len(arr)` works | Test with `try: len(x)`, never `hasattr` |
 | A probe reading and the app behave differently, and values look plausible but belong to an earlier run | `del sys.modules["apps.app_<name>"]` alone does not evict the submodule: `from apps import app_<name>` hands back the stale object, which keeps its own `config` / `beep` binding, so the probe and the app hold two instances | Also `delattr(apps, "app_<name>")` (or `del sys.modules["apps"]`), then assert the app module's binding is the one you configured |
 | "The 1 GB board has only 4 MB of RAM" or "free memory is nearly exhausted, it cannot take any more" | `gc.mem_alloc() + gc.mem_free()` is the **current** GC arena, and `gc.mem_free()` counts free space only in arenas that already exist. Both start small and under-report: measured, the arena began at 3.95 MB, grew to 6.96 MB while a 3 MB block was held, and returned to 3.95 MB after freeing | Treat a low `gc.mem_free()` as fragmentation risk, not as a ceiling; measure with a large contiguous `bytearray` before concluding memory is short |
+
+### Audio
+
+| Symptom | Cause | Do instead |
+|---|---|---|
+| A faint hiss comes from the speaker although nothing is playing; it appears at random, often right after power-on | The amp enable pad (GPIO71) was not held at a defined level. Nothing drives it before the first playback, and `_pa_disable` dropped its `Pin` object afterwards; a dropped Pin stops driving its pad on this build, so the NS4150B SHDN floats and the amp can enable itself on the codec's idle noise | Keep one resident `machine.Pin` for the enable and call `audio.device.amp_off()` at boot and after every playback; never let the object go out of scope |
 
 ### ADC and battery
 

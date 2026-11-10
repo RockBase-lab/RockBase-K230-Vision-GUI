@@ -37,6 +37,7 @@ if _here:
 if _gui_dir not in sys.path:
     sys.path.insert(0, _gui_dir)
 
+from audio import device as audio_device
 from core import config
 from core import i18n
 from core import model_pool
@@ -52,6 +53,10 @@ from ui import beep
 
 
 def main():
+    # Mute the amplifier before anything else. Nothing drives GPIO71 until the
+    # first playback, so without this the enable pad is left in its reset state
+    # and the amp can power up on its own, amplifying the codec's idle noise.
+    audio_device.amp_off()
     # Preferences first: brightness and click tone are applied while the panel
     # comes up, so the first boot frame and the first tap already honour them.
     config.load()
@@ -91,6 +96,7 @@ def main():
         raise
     finally:
         beep.shutdown()
+        audio_device.amp_off()
         model_pool.release_all()
         lv.deinit()
         Display.deinit()

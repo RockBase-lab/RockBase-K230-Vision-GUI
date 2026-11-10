@@ -157,6 +157,8 @@ See `docs/pitfalls.md` for the full trap index.
 | `_probe_greet.py` | Greeting trigger matrix, playback completion, stream cleanup |
 | `_probe_greet_switch.py` | Identity switches A->B, A->B->A, busy player, frozen frames, cooldown expiry |
 | `_probe_greet_bench.py` | Per-block cost split: stereo conversion, WAV read, blocking write |
+| `_probe_pa_pin.py` | Amp enable (GPIO71) ownership: reuses the live GUI module, so one resident Pin survives gc and enable/disable |
+| `_probe_pa_hiss.py` | A/B for the idle hiss: floating enable vs driven low, operator listens per phase |
 | `_cap_face_recognize.py` | Screen capture of the Recognize app with a match |
 | `_cap_recognize_empty.py` | Screen capture of the empty-database panel |
 | `_probe_back_out.py` | Layered CANCEL ladder on the real launcher, incl. page restore |

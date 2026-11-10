@@ -1035,17 +1035,50 @@ class WavPlayer:
         return self.total / float(SAMPLE_RATE)
 
 
-def _pa_enable():
-    """Raise the amp enable pin. Returns a Pin or None (an unavailable Pin does
-    not break audio itself)."""
+# ---- Amplifier enable ownership ----
+# A Pin that nothing references stops driving its pad on this build (the same
+# trap is documented for the backlight pin in shell/display_init.py). The amp
+# enable therefore has to stay referenced for the whole session: one resident Pin,
+# driven low at boot and high only around playback. A released pad leaves the
+# NS4150B SHDN floating, and the amplifier can then enable itself and amplify the
+# codec's idle noise, which is heard as a faint hiss with no playback running.
+_pa_pin = None
+
+
+def _pa_claim():
+    """Return the resident amp-enable Pin, muxing GPIO71 on first use."""
+    global _pa_pin
+    pin = _pa_pin
+    if pin is not None:
+        return pin
+    from machine import FPIOA, Pin
     try:
-        from machine import FPIOA, Pin
         name = "GPIO{}".format(PA_CTRL_PIN)
         func = getattr(FPIOA, name, None)
-        if func is not None:
-            fpioa = FPIOA()
-            fpioa.set_function(PA_CTRL_PIN, func)
-        pin = Pin(PA_CTRL_PIN, Pin.OUT, pull=Pin.PULL_NONE, drive=7)
+        if func is None:
+            func = FPIOA.GPIO0 + PA_CTRL_PIN
+        FPIOA().set_function(PA_CTRL_PIN, func)
+    except BaseException as error:
+        print("[audio] PA mux failed: {}".format(error))
+    pin = Pin(PA_CTRL_PIN, Pin.OUT, pull=Pin.PULL_NONE, drive=7)
+    _pa_pin = pin          # resident: dropping it releases the pad (see above)
+    return pin
+
+
+def amp_off():
+    """Drive the amplifier enable low. Call once at boot so the amp is muted
+    before the first sound, and after every playback."""
+    try:
+        _pa_claim().value(0)
+    except BaseException as error:
+        print("[audio] PA disable failed: {}".format(error))
+
+
+def _pa_enable():
+    """Raise the amp enable pin. Returns the resident Pin or None (an
+    unavailable Pin does not break audio itself)."""
+    try:
+        pin = _pa_claim()
         pin.value(1)
         return pin
     except BaseException as error:
@@ -1054,9 +1087,6 @@ def _pa_enable():
 
 
 def _pa_disable(pin):
-    if pin is None:
-        return
-    try:
-        pin.value(0)
-    except BaseException:
-        pass
+    """Lower the amp enable. The Pin stays resident: releasing it would stop
+    driving the pad and leave the amplifier enable floating."""
+    amp_off()
