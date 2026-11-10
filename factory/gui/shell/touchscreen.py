@@ -105,6 +105,10 @@ class TouchScreen:
         self._samples = []
         self._vel = 0.0
         self._last_ms = 0
+        # Coast is right for paging (it reads as inertia) and wrong for a slider:
+        # extrapolating the coordinate after the lift drags the knob on past the
+        # finger. Widgets that own the gesture narrow it with set_coast_ok(False).
+        self._coast_ok = True
         # Time of the last contact or release: decides whether the high frame rate
         # is needed (frame boost)
         self._active_ms = 0
@@ -381,6 +385,8 @@ class TouchScreen:
         vel = self._vel
         if -self.COAST_MIN_V < vel < self.COAST_MIN_V:
             return
+        if not self._coast_ok:
+            return
         if dt > 60:      # the main loop occasionally stalls; cap the step
             dt = 60
         nx = self._last_x + vel * dt
@@ -408,6 +414,15 @@ class TouchScreen:
         down/up of "tap the icon to enter the app" would otherwise stay in the queue
         and be mistaken for a tap by the app's own tap detection."""
         self._raw = []
+
+    def set_coast_ok(self, flag):
+        """Enable or disable drag inertia for the current gesture.
+
+        A widget that tracks the finger itself (a slider) turns this off while it is
+        held: after the lift the 45ms holdoff would otherwise keep extrapolating the
+        coordinate and drag the knob on past where the finger stopped.
+        """
+        self._coast_ok = bool(flag)
 
     def callback(self, driver, data):
         # No hardware access here (poll already read it); only report the shared

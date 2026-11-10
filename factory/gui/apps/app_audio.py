@@ -3,7 +3,7 @@
 #   Page 1 (default) record -> playback (120 s cap):
 #     IDLE      [REC]   -> start recording
 #     RECORDING [STOP]  -> stop and save (or stop automatically once 120 s is reached)
-#     READY     [PLAY]  -> play back; the small "record again" text below re-records
+#     READY     [PLAY]  -> play back; CANCEL returns to idle for a new take
 #     PLAYING   [STOP]  -> stop playback
 #   Page 2 sweep signal (quantitative amplifier analysis): frequency/amplitude sliders
 #     plus START/STOP; the generator lives in audio/tone.py.
@@ -80,10 +80,17 @@ BAR_TOP = 196
 BAR_W = 640
 BAR_H = 12
 BTN_TOP = 246
-AGAIN_TOP = 356            # "record again": only visible in READY
-HINT_TOP = 388             # status hint: always visible, must sit below AGAIN without overlapping
+# Only the caption of the main button may sit under it: anything else on that
+# vertical line reads as what the button does.
+HINT_TOP = 356             # status hint: always visible, right under the button
 
 REFRESH_MS = 200           # playback timer / progress refresh throttle
+# Slider readout refresh throttle on the sweep page. Marking a label dirty
+# dirties the whole screen and RENDER_MODE.FULL repaints it (~28ms measured), which
+# competes with the tone pump: at one refresh per drag frame the audio cannot stay
+# ahead of the wall clock and the tone breaks into short gaps. The tune parameters
+# still apply every frame; only the text lags.
+READOUT_MS = 150
 # Use a coarser throttle while recording: every dirty control triggers a RENDER_MODE.FULL
 # full-screen redraw (~28 ms) that competes with pump(). Once a second is enough.
 REC_REFRESH_MS = 1000
@@ -220,6 +227,8 @@ class AudioApp:
         self._freq_val = 1000          # raw frequency slider value (logarithmic mapping)
         self._amp_val = 300            # raw amplitude slider value (mV)
         self._last_readout = ""
+        self._readout_ms = 0           # last slider-label refresh (READOUT_MS throttle)
+        self._readout_dirty = False    # a value changed but the labels were throttled
 
         content.set_style_bg_color(lv.color_hex(APP_BG), 0)
         content.set_style_bg_opa(lv.OPA.COVER, 0)
@@ -343,21 +352,6 @@ class AudioApp:
         self.btn_img.add_flag(lv.obj.FLAG.CLICKABLE)
         beep.on_click(self.btn_img, self._on_click)
 
-        self.again = lv.label(page)
-        again_text = i18n.t("audio.again")
-        self.again.set_text(again_text)
-        # Use clickable blue instead of grey text: in READY it is the only secondary action,
-        # and stacked with the grey hint below it reads as "two lines of explanation".
-        self.again.set_style_text_color(lv.color_hex(0x60A5FA), 0)
-        # Latin face first, then the CJK fit: doing it the other way round lets the Latin
-        # face overwrite the CJK one and the zh label draws boxes.
-        _safe_font(self.again, "font_montserrat_16", "font_montserrat_14")
-        _cjk_fit(self.again, again_text)
-        self.again.align(lv.ALIGN.TOP_MID, 0, AGAIN_TOP)
-        self.again.add_flag(lv.obj.FLAG.CLICKABLE)
-        beep.on_click(self.again, self._on_again)
-        self.again.add_flag(lv.obj.FLAG.HIDDEN)
-
         self.hint = lv.label(page)
         self.hint.set_text("")
         self.hint.set_style_text_color(lv.color_hex(COL_DIM), 0)
@@ -440,13 +434,24 @@ class AudioApp:
     def _guard_scroll(self, sld):
         """Temporarily disable paging-container scrolling while a slider is pressed, so
         dragging the knob is not taken as a page swipe.
-        This binding has no lv.EVENT.ALL_EVENTS, so PRESSED and RELEASED are registered
-        separately."""
+        This binding has no lv.EVENT.ALL_EVENTS, so PRESSED and RELEASED are
+        registered separately.
+
+        Coast is disabled for the same gesture: it extrapolates the coordinate past
+        the lift for paging inertia, which on a slider reads as the knob sliding on
+        after the finger stopped.
+        """
+        touch = getattr(self.ctx, "touch", None)
+
         def _down(event, sld=sld):
             self.wrap.clear_flag(lv.obj.FLAG.SCROLLABLE)
+            if touch is not None:
+                touch.set_coast_ok(False)
 
         def _up(event, sld=sld):
             self.wrap.add_flag(lv.obj.FLAG.SCROLLABLE)
+            if touch is not None:
+                touch.set_coast_ok(True)
 
         sld.add_event(_down, lv.EVENT.PRESSED, None)
         sld.add_event(_up, lv.EVENT.RELEASED, None)
@@ -534,7 +539,6 @@ class AudioApp:
             self._set_hint(i18n.t("audio.hint_rec").format(
                 device.fmt_time(MAX_RECORD_S)))
             self._set_sub("audio.sub_none")
-            self.again.add_flag(lv.obj.FLAG.HIDDEN)
             self._set_timer(0)
             self._set_bar(0, COL_RED)
             self.bar.add_flag(lv.obj.FLAG.HIDDEN)
@@ -542,7 +546,6 @@ class AudioApp:
             self._set_btn("btn_stop_rec")
             self._set_hint(i18n.t("audio.hint_stop_rec"))
             self._set_sub("audio.sub_rec")
-            self.again.add_flag(lv.obj.FLAG.HIDDEN)
             self._set_timer(0)
             self._set_bar(0, COL_RED)
             self.bar.clear_flag(lv.obj.FLAG.HIDDEN)
@@ -550,23 +553,20 @@ class AudioApp:
             self._set_btn("btn_stop_rec")
             self._set_hint(i18n.t("audio.hint_processing"))
             self._set_sub("audio.sub_saving")
-            self.again.add_flag(lv.obj.FLAG.HIDDEN)
             self._set_bar(0, COL_RED)
             self.bar.clear_flag(lv.obj.FLAG.HIDDEN)
         elif state == STATE_READY:
             self._set_btn("btn_play")
-            self._set_hint("")
+            self._set_hint(i18n.t("audio.hint_play"))
             self.sub.set_text(i18n.t("audio.sub_ready").format(
                 device.fmt_time(self.duration)))
             _cjk_fit(self.sub, i18n.t("audio.sub_ready"))
-            self.again.clear_flag(lv.obj.FLAG.HIDDEN)
             self._set_timer(self.duration)
             self.bar.add_flag(lv.obj.FLAG.HIDDEN)
         elif state == STATE_PLAYING:
             self._set_btn("btn_stop_play")
             self._set_hint(i18n.t("audio.hint_stop_play"))
             self._set_sub("audio.sub_playing")
-            self.again.add_flag(lv.obj.FLAG.HIDDEN)
             self._set_bar(0, COL_BLUE)
             self.bar.clear_flag(lv.obj.FLAG.HIDDEN)
 
@@ -576,11 +576,14 @@ class AudioApp:
             self.btn_img.set_src(dsc)
 
     def _set_sub(self, key):
+        """Set the subtitle from an i18n KEY (unlike _set_hint, which takes text)."""
         text = i18n.t(key)
         self.sub.set_text(text)
         _cjk_fit(self.sub, text)
 
     def _set_hint(self, text):
+        """Set the hint line from already-resolved TEXT (unlike _set_sub, which
+        takes a key); passing a key here renders the key verbatim."""
         shown = self._error or text
         self.hint.set_text(shown)
         _cjk_fit(self.hint, shown)
@@ -610,10 +613,6 @@ class AudioApp:
     # ---------------- Actions (page 1) ----------------
     def _on_click(self, event):
         self._toggle()
-
-    def _on_again(self, event):
-        if self.state == STATE_READY:
-            self._start_record()
 
     def _toggle(self):
         st = self.state
@@ -762,10 +761,18 @@ class AudioApp:
             return "{:.2f} kHz".format(f / 1000.0)
         return "{:.0f} Hz".format(f)
 
-    def _update_tone_readout(self):
+    def _apply_tone_params(self):
+        """Push the slider values into the generator. Returns (freq, digital peak,
+        clamped) for the readout."""
         f = self._freq_from_slider(self._freq_val)
+        dig, clamped = tone.amp_digital(float(self._amp_val))
+        self.tone.freq = f
+        self.tone.amp_target = float(dig)
+        return f, dig, clamped
+
+    def _update_tone_readout(self):
+        f, dig, clamped = self._apply_tone_params()
         mv = float(self._amp_val)
-        dig, clamped = tone.amp_digital(mv)
         pct = dig / 32767.0 * 100.0
         freq_text = i18n.t("audio.tone_freq").format(self._fmt_freq(f))
         amp_text = i18n.t("audio.tone_amp").format(mv, pct)
@@ -781,8 +788,6 @@ class AudioApp:
             self.t_readout.set_text(txt)
             _cjk_fit(self.t_readout, txt)
             self._last_readout = txt
-        self.tone.freq = f
-        self.tone.amp_target = float(dig)
 
     def _poll_sliders(self):
         fv = self.freq_sld.get_value()
@@ -790,7 +795,44 @@ class AudioApp:
         if fv != self._freq_val or av != self._amp_val:
             self._freq_val = fv
             self._amp_val = av
-            self._update_tone_readout()
+            self._apply_tone_params()      # the sound follows the finger at once
+            self._readout_dirty = True
+        if not self._readout_dirty:
+            return
+        # Redraw throttle: see READOUT_MS. The pending value always lands once the
+        # finger is up, so the final reading is never lost to the throttle.
+        now = time.ticks_ms()
+        if self._is_pressed() and time.ticks_diff(now, self._readout_ms) < READOUT_MS:
+            return
+        self._readout_ms = now
+        self._readout_dirty = False
+        self._update_tone_readout()
+
+    def _pump_tone(self):
+        """Feed the tone one block at a time, reading the panel between blocks.
+
+        A matched-size write blocks for its whole DMA block (measured ~19.7ms), so a
+        4-block catch-up held the GIL for ~80ms with no touch read in that window:
+        the Up stayed queued, LVGL kept the pointer PRESSED and the slider kept
+        following the finger after it lifted.
+
+        The exit test is `pressed` going True->False, **not** touch.busy(): during a
+        drag the panel interleaves phantom Ups (measured gaps p50=20-26ms,
+        max=40ms), busy() is true through every one of them, and bailing there
+        starved the stream into the short repeating gaps heard while dragging.
+        A phantom Up keeps pressed True, so only a real lift stops the loop.
+        """
+        touch = getattr(self.ctx, "touch", None)
+        was = False if touch is None else bool(touch.pressed)
+        for _ in range(4):
+            if touch is not None:
+                touch.poll()
+                now = bool(touch.pressed)
+                if was and not now:
+                    return          # holdoff expired: a finger really lifted
+                was = now
+            if not self.tone.pump_once():
+                return
 
     # ---------------- Main loop ----------------
     def step(self):
@@ -805,7 +847,7 @@ class AudioApp:
         if self._current_page() == PAGE_TONE:
             self._poll_sliders()
             if self.tone_running:
-                self.tone.pump()
+                self._pump_tone()
             # On page 2 the OK key = START/STOP toggle
             if self.ctx.take_ok():
                 self._toggle_tone()
@@ -891,8 +933,8 @@ class AudioApp:
                 self._set_bar(prog, COL_BLUE)
 
     def _on_back(self):
-        """CANCEL: layered back. Page 2 -> page 1 -> stop -> exit. Returns True when
-        consumed."""
+        """CANCEL: layered back. Page 2 -> page 1 -> stop -> READY to idle -> exit.
+        Returns True when consumed."""
         if self._current_page() == PAGE_TONE:
             self.pager.go(PAGE_REC)
             return True
@@ -904,6 +946,11 @@ class AudioApp:
             return True
         if st == STATE_PLAYING:
             self._finish_play()
+            return True
+        if st == STATE_READY:
+            # Only the main button is on screen in READY, so this is the way back
+            # to the REC button for another take.
+            self._apply_state(STATE_IDLE)
             return True
         return False
 

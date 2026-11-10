@@ -166,36 +166,52 @@ class ToneOut:
         self.phase = phase
         return bytes(out)
 
+    def _fail(self, error):
+        """Tear the stream down after a write failure. Leaving it open leaks the
+        AO channel until the session exits."""
+        self.fail = "write failed: {}".format(error)
+        self.active = False
+        stream = self._stream
+        self._stream = None
+        if stream is not None:
+            try:
+                stream.stop_stream()
+            except BaseException:
+                pass
+            try:
+                stream.close()
+            except BaseException:
+                pass
+        self._pa = None
+        device._pa_disable(self._pin)
+        self._pin = None
+
+    def pump_once(self):
+        """Write one block when playback is behind the wall clock.
+
+        Split out of pump() so a GUI caller can read the panel between blocks: a
+        matched-size write blocks for the whole DMA block (~20ms) and nothing else
+        in the process can run in that window. Returns True when a block went out.
+        """
+        if not self.active:
+            return False
+        elapsed = time.ticks_diff(time.ticks_ms(), self._t0) / 1000.0
+        if self.frames_written / float(TONE_RATE) >= elapsed:
+            return False
+        try:
+            self._stream.write(self._gen_block())
+        except BaseException as error:
+            self._fail(error)
+            return False
+        self.frames_written += TONE_BLOCK
+        self.blocks_written += 1
+        return True
+
     def pump(self):
         """Keep writing until audio progress catches up with the wall clock (at
         most 4 blocks per call, so a single frame cannot stall for long)."""
         if not self.active:
             return
         for _ in range(4):
-            elapsed = time.ticks_diff(time.ticks_ms(), self._t0) / 1000.0
-            if self.frames_written / float(TONE_RATE) >= elapsed:
+            if not self.pump_once():
                 break
-            try:
-                self._stream.write(self._gen_block())
-            except BaseException as error:
-                # Tear the stream down here on a write failure: otherwise the AO
-                # channel leaks when the session never exits.
-                self.fail = "write failed: {}".format(error)
-                self.active = False
-                stream = self._stream
-                self._stream = None
-                if stream is not None:
-                    try:
-                        stream.stop_stream()
-                    except BaseException:
-                        pass
-                    try:
-                        stream.close()
-                    except BaseException:
-                        pass
-                self._pa = None
-                device._pa_disable(self._pin)
-                self._pin = None
-                return
-            self.frames_written += TONE_BLOCK
-            self.blocks_written += 1

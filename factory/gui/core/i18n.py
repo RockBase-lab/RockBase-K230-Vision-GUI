@@ -187,11 +187,11 @@ STRINGS = {
     "gallery.empty": ("No photos\n\n", "暂无照片\n\n"),
     "gallery.count": ("{} photos", "共 {} 张照片"),
     # Audio
-    "audio.again": ("record again", "重新录制"),
     "audio.hint_rec": ("tap to record, up to {}", "点按录音,最长 {}"),
     "audio.hint_stop_rec": ("tap STOP when done", "完成后点停止"),
     "audio.hint_processing": ("processing, please wait", "正在处理,请稍候"),
     "audio.hint_stop_play": ("tap STOP to stop", "点停止结束播放"),
+    "audio.hint_play": ("tap PLAY to play it back", "点按播放试听"),
     "audio.sub_none": ("no recording yet", "还没有录音"),
     "audio.sub_rec": ("recording...", "录音中..."),
     "audio.sub_saving": ("saving...", "保存中..."),
