@@ -152,6 +152,11 @@ EXP_OPEN_DEN = 10
 EXP_FLOOR = 64                # closed gain 64/256 = -12 dB
 EXP_HOLD_BLOCKS = 25          # 250 ms hold after the signal stops
 EXP_RELEASE = 8               # max fall per block (~300 ms to the floor)
+# A take with no pauses has no usable floor: on a continuous tone the 20th
+# percentile IS the signal, so the threshold sits above everything and the whole
+# clip came out 12 dB down (measured: peak 12 %FS instead of 48 %FS). When the
+# floor reaches this fraction of the reference peak, the expander is skipped.
+EXP_FLOOR_SKIP_DIV = 4        # floor > ref/4 (about 12 dB) means "no pauses"
 
 # ---- Playback parameters ----
 PA_CTRL_PIN = 71              # NS4150B enable (GPIO71; measured active high)
@@ -776,6 +781,8 @@ class WavFinalizer:
             ref = _percentile(peaks, 100)
         if ref <= 0:
             ref = 1
+        # No pause to attenuate when the floor is already near the signal level.
+        has_pauses = env is not None and floor * EXP_FLOOR_SKIP_DIV < ref
         gains = None
         if comp:
             gains = array("H")
@@ -797,8 +804,7 @@ class WavFinalizer:
                         g = required
                 gains.append(g)
                 g_prev = g
-        return gains, (_expander_track(env, floor) if env is not None else None), ref
-
+        return gains, (_expander_track(env, floor) if has_pauses else None), ref
     def progress(self):
         if not self.total:
             return 1.0

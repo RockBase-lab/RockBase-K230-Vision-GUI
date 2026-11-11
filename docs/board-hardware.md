@@ -271,6 +271,15 @@ gyro LSB is 15.6 mdps with 0.2-0.5 dps noise, so one decimal suffices.
   stretches at digital silence. `WavFinalizer` now attenuates pauses per 10 ms
   block relative to the clip's own floor (open above 1.6x, −12 dB when closed,
   250 ms hold), which keeps a signal only 5 dB above the floor open.
+- The floor has to be measured from the take itself, so a clip with no pauses has
+  no usable floor: on a continuous tone the 20th percentile IS the signal, the
+  threshold lands above every block, and the whole clip comes out 12 dB down
+  (measured on board: peak 12 % FS instead of the 48 % FS target). When the floor
+  reaches a quarter of the reference peak (about 12 dB below it), the expander is
+  skipped entirely. Verified both ways on board with `tmp/_k230_audio_selftest.py`
+  (continuous tone) and `tmp/_k230_pause_selftest.py` (1.5 s on/off): both land on
+  48.0 % FS, no clipped samples, the gated take opens the expander for 62 % of its
+  blocks.
 - PDM rates 16 kHz and 48 kHz are both accepted, but 48 kHz does not lower the
   stationary noise floor: quiet AC RMS 52.5 LSB at 16 kHz against 47.3 LSB at
   48 kHz after three-sample averaging (−0.9 dB).
