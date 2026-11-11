@@ -161,6 +161,27 @@ included, `/sdcard` occupies about 403 MiB and leaves roughly 76 MiB free.
 `_ota.kdimg` carries only the `rtt` and `rtapp` partitions. It does **not** contain the
 `SDCARD` partition, so an OTA upgrade never touches `/sdcard`.
 
+## Board-specific LVGL configuration
+
+`LV_USE_ARABIC_PERSIAN_CHARS = 1` in the shared binding config (`lv_conf.h`) adds an
+`أب` key to the LVGL keyboard. This project bakes its own fonts, and they carry no
+Arabic glyphs, so that key renders as a tofu box. The Python layer cannot remove a
+label: `ui/kb_layer.py` bounces the mode back in `_mode_guard`, which leaves the
+boxed key visible.
+
+The firmware therefore has to be built with the flag set to 0 for this board:
+
+1. copy `src/canmv/port/3rd-party/lv_bindings/lv_conf.h` to
+   `rockbase_config/lv_conf_rockbase.h` in the same tree and set
+   `LV_USE_ARABIC_PERSIAN_CHARS 0`
+2. in `src/canmv/port/Makefile`, add a `CONFIG_BOARD_K230_CANMV_ROCKBASE` branch that
+   appends that header to `LVGL_CONFIG_HEADERS` and points `-DLV_CONF_PATH` at it
+
+Verified on the resulting build: the preprocessed `lvgl.pp.c` contains no `أب`,
+`lv_mpy.c` exposes no `TEXT_ARABIC` mode, and `lv_keyboard.o` is 2412 bytes smaller.
+`src/canmv/` is gitignored in the SDK, so back up the Makefile before editing; a
+`repo sync` restores the original.
+
 ## Where the `/sdcard` content comes from
 
 `images/sdcard/` is the staging tree: every file in it ends up in the `SDCARD`

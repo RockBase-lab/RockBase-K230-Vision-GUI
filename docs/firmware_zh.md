@@ -153,6 +153,24 @@ FAT16 分区：`BIN`（30 MiB）与 `SDCARD`（500 MiB，挂载为 `/sdcard`）�
 `_ota.kdimg` 只打包 `rtt` 与 `rtapp` 两个分区，**不含** `SDCARD` 分区，因此 OTA
 升级永远不会改动 `/sdcard`。
 
+## 板级 LVGL 配置
+
+绑定层共用的 `lv_conf.h` 里 `LV_USE_ARABIC_PERSIAN_CHARS = 1` 会给 LVGL 键盘加一个
+`أب` 键。本项目自己烘焙字体，而这些字体没有阿拉伯字形，所以那个键渲染成豆腐块。
+Python 层删不掉标签：`ui/kb_layer.py` 的 `_mode_guard` 只能把模式弹回去，带方框的
+键仍然可见。
+
+因此这块板编译时必须把该开关设为 0：
+
+1. 把 `src/canmv/port/3rd-party/lv_bindings/lv_conf.h` 复制为同目录下的
+   `rockbase_config/lv_conf_rockbase.h`，并改成 `LV_USE_ARABIC_PERSIAN_CHARS 0`
+2. 在 `src/canmv/port/Makefile` 里加一个 `CONFIG_BOARD_K230_CANMV_ROCKBASE` 分支，
+   把该头文件追加进 `LVGL_CONFIG_HEADERS`，并把 `-DLV_CONF_PATH` 指向它
+
+构建产物已验证：预处理后的 `lvgl.pp.c` 不含 `أب`，`lv_mpy.c` 不再暴露 `TEXT_ARABIC`
+模式，`lv_keyboard.o` 小了 2412 字节。SDK 里 `src/canmv/` 被 gitignore，改之前先备份
+Makefile；`repo sync` 会还原成原样。
+
 ## `/sdcard` 的内容从哪来
 
 `images/sdcard/` 是暂存树：里面的每个文件都会进入 `SDCARD` 分区。

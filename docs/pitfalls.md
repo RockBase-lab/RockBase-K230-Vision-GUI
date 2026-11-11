@@ -111,6 +111,7 @@ nothing points at the cause.
 | Numbers visibly jitter | Right alignment plus a proportional font | Left align, fixed sign, monospace font |
 | Short text still draws a wide black bar | Fixed width instead of content sizing | `set_style_max_width` and let the size follow content |
 | A font loaded from SD returns `None` and nothing errors | Missing the `A:` drive prefix | `lv.font_load("A:/sdcard/...")` |
+| The keyboard shows a tofu box in its last row, and tapping it does nothing | `LV_USE_ARABIC_PERSIAN_CHARS = 1` in the firmware's binding config adds an `أب` key. This project's baked fonts carry no Arabic glyphs, so the label is a box, and `_mode_guard` only bounces the mode back, which leaves the key visible | Build the firmware with a board-specific `lv_conf` that sets the flag to 0 (see `docs/firmware.md`); the Python layer cannot remove the label |
 | A font path resolves to nothing | The asset name itself contains `fonts/`, producing `fonts/fonts/` | Keep the directory in the path only once |
 | A bin font file is 0 bytes | Inline `open().write()` was never closed | Close the handle explicitly |
 
