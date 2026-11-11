@@ -52,7 +52,7 @@ check("registered app modules", 23, top - folders + members)
 # Preload tables
 check("boot kmodels", 16, len(re.findall(r'^\s*\(".*\.kmodel", \d+\),',
                                         boot, re.M)))
-check("boot fonts", 8, len(re.findall(r'^\s*\(".*\.bin", \d+\),',
+check("boot fonts", 9, len(re.findall(r'^\s*\(".*\.bin", \d+\),',
                                      boot, re.M)))
 
 # Layout / feel constants
