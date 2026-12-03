@@ -1,1 +1,1 @@
-GUI_VERSION = "v0.1.03"
+GUI_VERSION = "v0.1.04"

@@ -108,9 +108,14 @@ TMP_SUFFIX = ".tmp"
 SAMPLES_PER_NAME = 3
 
 # A sample session ends when this many milliseconds pass without a new sample.
-# Repositioning the head counts as activity, so the timer only runs out when
-# the user walks away.
-ADD_WINDOW_MS = 20000
+# The timer restarts each time a confirmation dialog is dismissed, so it only
+# runs out when the user walks away.
+ADD_WINDOW_MS = 60000
+
+# A new angle must resemble the samples already stored for that identity, or
+# the session is holding the wrong person. Measured on this database: the same
+# person across angles scores at least 0.7655, different people at most 0.7242.
+SAME_FACE_MIN = 0.75
 
 # Total feature vectors across all identities, i.e. 200 / 3 = 66 people.
 MAX_ENROLL = 200
@@ -347,6 +352,13 @@ class FaceRecognizeApp:
         self._add_src = "live"
         self._add_n = 0
         self._add_ms = 0
+        # Confirmation dialog shown after every saved sample. The buttons only
+        # record a pick; step() acts on it, so no widget is deleted inside its
+        # own click callback.
+        self._dlg = None
+        self._dlg_pick = None        # "next", "stop", "retry" or "new"
+        self._dlg_ok = "next"        # pick the OK key and a backdrop tap mean
+        self._dlg_voice = None       # name to greet once the final dialog closes
         self._manage = None          # manage overlay (None = closed)
         self._empty_panel = None     # shown while the database is empty
 
@@ -542,7 +554,7 @@ class FaceRecognizeApp:
             self.seg_hint.set_style_text_color(lv.color_hex(COL_FROZEN), 0)
         elif self._add_name is not None:
             self.seg_hint.set_text(i18n.t("rec.ok_add").format(
-                self._add_n, SAMPLES_PER_NAME))
+                self._add_n + 1, SAMPLES_PER_NAME))
             self.seg_hint.set_style_text_color(lv.color_hex(COL_KNOWN), 0)
         elif not self.voice_on:
             # The switch lives in the manage overlay, which is closed most of
@@ -1184,8 +1196,7 @@ class FaceRecognizeApp:
         self._add_src = src
         self._add_n = n
         self._add_ms = time.ticks_ms()
-        self._note(i18n.t("rec.note_enroll_turn").format(
-            name, n, SAMPLES_PER_NAME))
+        self._show_saved_dialog(name, n)
 
     def _end_add_session(self):
         self._add_name = None
@@ -1203,6 +1214,17 @@ class FaceRecognizeApp:
             self._add_ms = time.ticks_ms()
             self._note(i18n.t("rec.note_no_face_named").format(name))
             return
+        # An open session appends whatever is in view, so a different person
+        # swapped in for the next angle would be stored under this name and then
+        # match that name forever. Refuse anything that does not resemble the
+        # samples already saved.
+        best = self._self_best(name, self._pending_feat)
+        if best < SAME_FACE_MIN:
+            print("[Recognize] '{}' sample refused: best {:.4f}".format(
+                name, best))
+            self._add_ms = time.ticks_ms()
+            self._show_mismatch_dialog(name, best)
+            return
         try:
             n = self._db_append(name, self._pending_feat, self._add_src)
         except BaseException as e:
@@ -1217,18 +1239,165 @@ class FaceRecognizeApp:
             return
         print("[Recognize] '{}' sample {}/{}".format(name, n, SAMPLES_PER_NAME))
         self._add_n = n
-        if n >= SAMPLES_PER_NAME:
+        self._add_ms = time.ticks_ms()
+        self._show_saved_dialog(name, n)
+
+    # ---------- confirmation dialog ----------
+    def _self_best(self, name, feat):
+        """Best score of `feat` against the samples already stored for `name`."""
+        best = 0.0
+        for i in range(len(self.db_names)):
+            if self.db_names[i] != name:
+                continue
+            score = float(np.dot(feat, self.db_feats[i])) / 2.0 + 0.5
+            if score > best:
+                best = score
+        return best
+
+    def _show_saved_dialog(self, name, n):
+        """Confirm sample n of name; the last one reports the enrollment done."""
+        total = SAMPLES_PER_NAME
+        saved = i18n.t("rec.dlg_saved").format(name, n, total)
+        if n >= total:
             self._end_add_session()
-            self._note(i18n.t("rec.note_enroll_done").format(
-                name, n, SAMPLES_PER_NAME))
-            # All angles are in: queue the greeting. It is built on a later
-            # frame, not here, so this frame still renders the note.
-            if self.voice_on:
-                self._queue_voices([name])
+            # The greeting is built after the dialog closes, so the dialog
+            # is not frozen behind a 6 s model load.
+            self._dlg_voice = name if self.voice_on else None
+            self._open_dialog(
+                i18n.t("rec.dlg_done_title"), i18n.t("rec.dlg_done").format(name),
+                saved, COL_KNOWN,
+                [(i18n.t("rec.dlg_btn_done"), 0x2E7D5B, lv.ALIGN.BOTTOM_MID, 0,
+                  "next")], "next")
         else:
+            self._open_dialog(
+                i18n.t("rec.dlg_saved_title"), saved,
+                i18n.t("rec.dlg_next").format(n + 1, total), COL_TITLE,
+                [(i18n.t("rec.dlg_btn_stop"), 0x3A4652, lv.ALIGN.BOTTOM_LEFT, 0,
+                  "stop"),
+                 (i18n.t("rec.dlg_btn_next"), 0x2E7D5B, lv.ALIGN.BOTTOM_RIGHT, 0,
+                  "next")], "next")
+
+    def _show_mismatch_dialog(self, name, score):
+        """Refuse a frame that does not resemble the identity being built."""
+        self._open_dialog(
+            i18n.t("rec.dlg_mismatch_title"),
+            i18n.t("rec.dlg_mismatch").format(name, score),
+            i18n.t("rec.dlg_mismatch_hint").format(name), COL_ERROR,
+            [(i18n.t("rec.dlg_btn_retry"), 0x2E7D5B, lv.ALIGN.BOTTOM_LEFT, 0,
+              "retry"),
+             (i18n.t("rec.dlg_btn_new"), 0x3A4652, lv.ALIGN.BOTTOM_RIGHT, 0,
+              "new")], "retry")
+
+    def _open_dialog(self, title, line1, line2, accent, buttons, ok_pick):
+        if self._dlg is not None:
+            return
+        self._dlg_pick = None
+        self._dlg_ok = ok_pick
+        backdrop = lv.obj(self.content)
+        backdrop.set_size(self.img_w, self.img_h)
+        backdrop.align(lv.ALIGN.TOP_LEFT, 0, 0)
+        backdrop.set_style_bg_color(lv.color_hex(0x000000), 0)
+        backdrop.set_style_bg_opa(lv.OPA._70, 0)
+        backdrop.set_style_border_width(0, 0)
+        backdrop.set_style_pad_all(0, 0)
+        backdrop.clear_flag(lv.obj.FLAG.SCROLLABLE)
+        backdrop.add_flag(lv.obj.FLAG.CLICKABLE)
+        beep.on_click(backdrop, lambda e: self._dlg_set(ok_pick))
+
+        card = lv.obj(backdrop)
+        card.set_size(640, 300)
+        card.align(lv.ALIGN.CENTER, 0, 0)
+        card.set_style_bg_color(lv.color_hex(0x101418), 0)
+        card.set_style_bg_opa(lv.OPA.COVER, 0)
+        card.set_style_border_width(2, 0)
+        card.set_style_border_color(lv.color_hex(accent), 0)
+        card.set_style_radius(14, 0)
+        card.set_style_pad_all(14, 0)
+        card.clear_flag(lv.obj.FLAG.SCROLLABLE)
+        card.add_flag(lv.obj.FLAG.CLICKABLE)
+
+        font = _font("font_montserrat_20", "font_montserrat_16")
+
+        def text(value, color, y):
+            lab = lv.label(card)
+            lab.set_text(value)
+            lab.set_width(600)
+            lab.set_long_mode(lv.label.LONG.WRAP)
+            lab.set_style_text_align(lv.TEXT_ALIGN.CENTER, 0)
+            lab.set_style_text_color(lv.color_hex(color), 0)
+            f = i18n.font_for(value, font, i18n.CJK_FONT_DIALOG)
+            if f is not None:
+                lab.set_style_text_font(f, 0)
+            lab.align(lv.ALIGN.TOP_MID, 0, y)
+
+        text(title, accent, 4)
+        text(line1, 0xE6EAF0, 56)
+        text(line2, COL_FPS, 140)
+
+        def button(label, color, align, x, pick):
+            btn = lv.btn(card)
+            btn.set_size(250, 46)
+            btn.align(align, x, -2)
+            btn.set_style_radius(10, 0)
+            btn.set_style_bg_color(lv.color_hex(color), 0)
+            btn.set_style_bg_opa(lv.OPA.COVER, 0)
+            btn.set_style_border_width(0, 0)
+            btn.set_style_pad_all(0, 0)
+            btn.clear_flag(lv.obj.FLAG.SCROLLABLE)
+            lab = lv.label(btn)
+            lab.set_text(label)
+            lab.set_style_text_color(lv.color_hex(0xFFFFFF), 0)
+            f = i18n.font_for(label, font, i18n.CJK_FONT_DIALOG)
+            if f is not None:
+                lab.set_style_text_font(f, 0)
+            lab.center()
+            lab.clear_flag(lv.obj.FLAG.CLICKABLE)
+            beep.on_click(btn, lambda e: self._dlg_set(pick))
+
+        for label, color, align, x, pick in buttons:
+            button(label, color, align, x, pick)
+        self.frozen = True
+        self._dlg = backdrop
+        self._update_stat()
+
+    def _dlg_set(self, pick):
+        if self._dlg_pick is None:
+            self._dlg_pick = pick
+
+    def _poll_dialog(self):
+        """Act on a dialog pick (button, backdrop tap or the OK key)."""
+        if self.ctx.take_ok():
+            self._dlg_set(self._dlg_ok)
+        pick = self._dlg_pick
+        if pick is None:
+            return
+        try:
+            self._dlg.delete()
+        except BaseException as e:
+            print("[Recognize] dialog delete error:", e)
+        self._dlg = None
+        self._dlg_pick = None
+        self.frozen = False
+        if pick == "stop" and self._add_name is not None:
+            name = self._add_name
+            n = self._add_n
+            self._end_add_session()
+            self._note(i18n.t("rec.note_keep").format(name, n, SAMPLES_PER_NAME))
+        elif pick == "new":
+            # The refused frame really is someone else: abandon this identity
+            # and let the same frame start a fresh enrollment.
+            self._end_add_session()
             self._add_ms = time.ticks_ms()
-            self._note(i18n.t("rec.note_enroll_turn_short").format(
-                name, n, SAMPLES_PER_NAME))
+            self._update_stat()
+            self._start_enroll()
+            return
+        # "retry" keeps the session open; the next OK re-checks the frame.
+        self._add_ms = time.ticks_ms()
+        voice = self._dlg_voice
+        self._dlg_voice = None
+        if voice is not None:
+            self._queue_voices([voice])
+        self._update_stat()
 
     # ---------- greeting voice ----------
     def _voice_path(self, name):
@@ -1542,10 +1711,18 @@ class FaceRecognizeApp:
         if self.kb is not None:
             self.kb.poll(self.ctx.touch)
             return
+        if self._dlg is not None:
+            self._poll_dialog()
+            return
         if self._manage is not None:
             return
 
         if self.ctx.take_ok():
+            # The first OK only dismisses the empty-database panel; the next one
+            # starts the enrollment.
+            if self._empty_panel is not None:
+                self._close_empty_panel()
+                return
             # An open sample session turns OK into "one more angle" instead of
             # starting a new enrollment, so the name is only typed once.
             if self._add_name is not None:
@@ -1643,10 +1820,13 @@ class FaceRecognizeApp:
         self._draw_box(box, self._name is not None)
 
         # Greeting: one spoken name per arrival, never a repeat while the person
-        # stays in view. pump() keeps the stream paced; the WAV's own length ends
-        # it. Disabled while the keyboard or the manage overlay owns the screen,
-        # which frozen already covers.
-        if self.greeter.update(self._name, self.voice_on and not self.frozen):
+        # stays in view; the WAV's own length ends it.
+        # Disabled while the keyboard or the manage overlay owns the screen,
+        # which frozen already covers, and while a sample session is open: the
+        # name being enrolled has no WAV until the last sample, and the miss
+        # would trigger a 6-9 s synthesis between two photos.
+        enabled = self.voice_on and not self.frozen and self._add_name is None
+        if self.greeter.update(self._name, enabled):
             print("[Recognize] greeting '{}'".format(self._name))
         self.greeter.pump()
         # A greeting file can be absent (the board has no os.sync(), so a reset
@@ -1690,6 +1870,12 @@ class FaceRecognizeApp:
             except BaseException as e:
                 print("[Recognize]   kb close error: {}".format(e))
             self.kb = None
+        if self._dlg is not None:
+            try:
+                self._dlg.delete()
+            except BaseException:
+                pass
+            self._dlg = None
         if self._manage is not None:
             try:
                 self._manage.delete()

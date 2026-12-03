@@ -76,6 +76,7 @@ nothing points at the cause.
 | The crop contains the wrong part of the frame | The frame was passed as `(H, W, 3)` | Pass CHW `(3, H, W)`; `RGBP888` already gives that |
 | Recognition returns one unrelated character | The crop was built from a mis-scaled quad, not from the real plate | Compare the quad against a colour scan of a test photo before tuning the model |
 | A confidence threshold on the plate recogniser does nothing useful | Its output is logits, not probabilities, and a wrong character can score higher than a right one | Vote over several readings; a threshold cannot separate them |
+| Two enrolled people are both recognized as the same name | The multi-angle enrollment session appends whatever is in view, so a different person captured as "angle 2" is stored under that identity and then matches it forever | Refuse a sample that does not resemble the identity's own samples; measured on this database: same person across angles scores at least 0.7655, different people at most 0.7242 |
 
 ### Image display
 

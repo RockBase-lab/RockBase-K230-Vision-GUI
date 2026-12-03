@@ -6,7 +6,7 @@
 
 ![左右滑页](img/swipe.gif)
 
-`GUI v0.1.03` · Apache-2.0 · MicroPython · LVGL
+`GUI v0.1.04` · Apache-2.0 · MicroPython · LVGL
 
 > 本仓库只包含**应用层 Python 代码**：桌面、23 个应用、资源烘焙与串口部署工具。
 > 它不含固件、SDK 或 BSP，也不分发 CanMV 运行时。

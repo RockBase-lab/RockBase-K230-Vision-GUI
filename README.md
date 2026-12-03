@@ -6,7 +6,7 @@ An 800x480 touch desktop and edge-AI application suite for K230 (CanMV MicroPyth
 
 ![Page swipe](img/swipe.gif)
 
-`GUI v0.1.03` | Apache-2.0 | MicroPython | LVGL
+`GUI v0.1.04` | Apache-2.0 | MicroPython | LVGL
 
 > This repository contains **application-layer Python code only**: the desktop, 23
 > applications, the asset bakers and the serial deploy tools. It does not contain the

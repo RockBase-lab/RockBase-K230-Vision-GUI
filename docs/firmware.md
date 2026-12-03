@@ -231,7 +231,7 @@ It runs inside WSL (the toolchain lives there) and does four things:
 copies the resulting `.img`, as `<image>-<suffix>.img`, and checks it against the
 source MD5. The suffix defaults to `with-gui-<GUI_VERSION>` read from
 `factory/gui/core/version.py`, so a published file names the GUI it carries:
-`...with-gui-v0.1.03.img`. Only the `.img` is copied, because that is the file
+`...with-gui-v0.1.04.img`. Only the `.img` is copied, because that is the file
 `dd` writes; leaving the `.kdimg` out keeps a directory of candidates from
 leading to a wrong flash.
 
